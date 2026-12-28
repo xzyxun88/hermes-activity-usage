@@ -62,7 +62,7 @@ if ($Tag) {
     if (-not $ghCli) {
         Write-Host '未找到 GitHub CLI（gh），发布包只保存在本机 dist 目录；安装并登录 gh 后可手动上传。'
     } else {
-        & gh release view $Tag 2>$null | Out-Null
+        cmd.exe /c "gh release view $Tag >nul 2>&1"
         if ($LASTEXITCODE -eq 0) {
             & gh release upload $Tag $zip --clobber
             if ($LASTEXITCODE -ne 0) { throw "上传发布包到已有 Release $Tag 失败；zip 在 $zip。" }
