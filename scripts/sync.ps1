@@ -6,6 +6,7 @@ Set-Location $root
 if (-not (Test-Path (Join-Path $root '.git'))) { throw '这里不是 Git 仓库，已停止。' }
 if (-not (Get-Command git -ErrorAction SilentlyContinue)) { throw '找不到 git，已停止。' }
 if (-not (git remote get-url origin 2>$null)) { throw '尚未配置 GitHub 远端 origin，已停止。' }
+$ghCli = Get-Command gh -ErrorAction SilentlyContinue
 
 Write-Host '[1/3] 运行前端界面测试...'
 & npm.cmd run test:ui
@@ -31,7 +32,11 @@ if ($changes.Count -eq 0) {
     git commit -m $Message
     if ($LASTEXITCODE -ne 0) { throw 'git commit 失败。' }
 }
-git push origin main
+if ($ghCli) {
+    & git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push origin main
+} else {
+    & git push origin main
+}
 if ($LASTEXITCODE -ne 0) { throw '推送 GitHub 失败；本地提交已保留，修好网络或登录后重试。' }
 if ($Tag) {
     $existing = git tag --list $Tag
@@ -39,7 +44,11 @@ if ($Tag) {
         git tag -a $Tag -m "Release $Tag"
         if ($LASTEXITCODE -ne 0) { throw '创建版本标签失败。' }
     }
-    git push origin $Tag
+    if ($ghCli) {
+        & git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push origin $Tag
+    } else {
+        & git push origin $Tag
+    }
     if ($LASTEXITCODE -ne 0) { throw '推送版本标签失败。' }
 
     $dist = Join-Path $root 'dist'
@@ -50,8 +59,7 @@ if ($Tag) {
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path $zip)) { throw '生成发布 zip 失败。' }
     Write-Host "发布包已生成：$zip"
 
-    $gh = Get-Command gh -ErrorAction SilentlyContinue
-    if (-not $gh) {
+    if (-not $ghCli) {
         Write-Host '未找到 GitHub CLI（gh），发布包只保存在本机 dist 目录；安装并登录 gh 后可手动上传。'
     } else {
         & gh release view $Tag 2>$null | Out-Null
