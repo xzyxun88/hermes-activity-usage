@@ -1,0 +1,13 @@
+node_modules/
+tests/ui/.build/
+dist/
+__pycache__/
+*.pyc
+.env
+.env.*
+!.env.example
+备份/
+*.log
+*.tmp
+.DS_Store
+Thumbs.db

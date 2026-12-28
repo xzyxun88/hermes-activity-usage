@@ -1,0 +1,17 @@
+{
+  "name": "h00-activity-usage",
+  "version": "1.0.0",
+  "private": true,
+  "description": "00活动与用量 — UI test harness",
+  "scripts": {
+    "test:ui": "node tests/ui/build-test.mjs && esbuild tests/ui/test-entry.js --bundle --platform=node --format=cjs --alias:@hermes/plugin-sdk=./tests/ui/sdk-stub.js --outfile=tests/ui/.build/test-bundle.cjs --log-level=error && node tests/ui/run-test.cjs",
+    "test:backend": "node tests/backend/run-backend.mjs",
+    "test": "npm run test:ui && npm run test:backend"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "jsdom": "^31.3.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  }
+}
