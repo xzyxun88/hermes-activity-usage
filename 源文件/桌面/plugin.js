@@ -989,11 +989,12 @@ function friendlyErr(e) {
   if (/429|频率限制|6004/.test(s)) return '模型限流了' + (m ? '（' + m[2] + '/' + m[3] + ' ' + m[4] + ' 恢复）' : '') + '，到点后点「再试一次」'
   const c = s.match(/'msg':\s*'([^']+)'/)
   if (c) return c[1]
-  if (/timed out after 30s|request timed out|\btimeout\b/i.test(s)) return '这次整理超时了（对话可能还在回复）。结束后会自动再试；也可以稍后点「再试一次」。'
+  if (/timed out after 30s|request timed out|\btimeout\b/i.test(s)) return '这次整理超时了（对话可能还在回复）。稍后点「再试一次」。'
   return s.replace(/^one-shot generation failed:\s*/i, '').slice(0, 180)
 }
 
 const activityPending = new Map()
+const activityFailures = new Map()
 function activityPlan(msgs, cache, manual = false) {
   const turns = []
   for (const m of msgs || []) {
@@ -1033,20 +1034,18 @@ async function activityRun(sid, plan, manual) {
     return activityRun(sid,next,manual)
   }
   const cache = loadCache()[sid]
-  if (!manual && cache?.fp === plan.fp) return
-  const prev = cache ? { fp: cache.fp, acts: cache.acts || [] } : null
+  if (!manual && cache?.fp === plan.fp && cache.acts?.length) return
+  const failed = activityFailures.get(sid)
+  if (!manual && failed?.fp === plan.fp) throw failed.error
+  activityFailures.delete(sid)
   const job = (async () => {
-    saveCache(sid, plan.fp, prev?.acts || [])
     try {
       const out = await askModel(sid, plan.digest)
       if (!Array.isArray(out) || !out.length) throw new Error('未取得有效活动')
-      if (loadCache()[sid]?.fp === plan.fp) saveCache(sid, plan.fp, out)
-    } catch (e) {
-      // 请求超时/限流/模型失败：恢复旧缓存，不把这次指纹当成功，回复结束后会自动再整理。
-      if (loadCache()[sid]?.fp === plan.fp) {
-        if (prev) saveCache(sid, prev.fp, prev.acts)
-        else dropCache(sid)
-      }
+      if (loadCache()[sid]?.fp === cache?.fp) saveCache(sid, plan.fp, out)
+    } catch(e) {
+      activityFailures.set(sid,{fp:plan.fp,error:e})
+      if (activityFailures.size>128) activityFailures.delete(activityFailures.keys().next().value)
       throw e
     }
   })()
@@ -1057,7 +1056,7 @@ async function askModel(sid, digest) {
   const params = { instructions: PROMPT, input: digest, max_tokens: 2200, temperature: 0.2 }
   const runtimeId = host.state.focusedSessionId?.get?.()
   const stored = host.state.focusedStoredSessionId?.get?.()
-  if (!runtimeId || (stored || runtimeId) !== sid) throw new Error('当前会话尚未就绪')
+  if (!runtimeId || (stored || runtimeId) !== sid) throw new Error('会话尚未就绪，稍后点「再试一次」')
   const r = await host.request('llm.oneshot', { ...params, session_id: runtimeId })
   const text = r?.text ?? r?.result?.text ?? (typeof r === 'string' ? r : '')
   if (!text || !String(text).trim()) throw new Error('模型没有返回内容')
@@ -1466,15 +1465,11 @@ function Memo() {
   const force = useRef('')
   const lastTry = useRef(0)
   const timer = useRef(null)
-  const retryAt = useRef(0)
-  const failCount = useRef(0)
   const lastSid = useRef('')
   const kickManual = () => {
     if (!sid) return
     force.current = sid
     lastTry.current = 0
-    retryAt.current = 0
-    failCount.current = 0
     setTick((n) => n + 1)
   }
 
@@ -1505,7 +1500,7 @@ function Memo() {
     }
     if (lastSid.current !== sid) {
       lastSid.current = sid
-      lastTry.current = 0; retryAt.current = 0; failCount.current = 0
+      lastTry.current = 0
     }
     renderCache(cached)
     ;(async () => {
@@ -1516,8 +1511,12 @@ function Memo() {
         const plan = activityPlan(msgs, loadCache()[sid], forceNow)
         if (!plan) return
         if (plan.baseline) { saveCache(sid, plan.fp, cached?.acts || []); return }
+        const failed = activityFailures.get(sid)
+        if (!forceNow && failed?.fp === plan.fp) {
+          setErr(friendlyErr(failed.error)); setPhase(cached?.acts?.length ? 'ready' : 'error'); return
+        }
         setPhase('loading')
-        const wait = Math.max(0, lastTry.current + MIN_GAP_MS - Date.now(), retryAt.current - Date.now())
+        const wait = forceNow || activityPending.has(sid) ? 0 : Math.max(0, lastTry.current + MIN_GAP_MS - Date.now())
         timer.current = setTimeout(async () => {
           if (!alive) return
           force.current = ''
@@ -1525,12 +1524,9 @@ function Memo() {
           try {
             await activityRun(sid, plan, forceNow)
             if (alive) {
-              failCount.current = 0; retryAt.current = 0
               renderCache(loadCache()[sid])
             }
           } catch (e) {
-            failCount.current += 1
-            retryAt.current = Date.now() + Math.min(300000, 20000 * Math.pow(2, Math.min(failCount.current - 1, 4)))
             if (alive) { setErr(friendlyErr(e)); setPhase(cached?.acts?.length ? 'ready' : 'error') }
           }
         }, wait)
@@ -1542,7 +1538,7 @@ function Memo() {
   }, [sid, tick, busy])
 
   // 不只依赖 busy 状态：界面忙提示偶尔会滞后；定时读一次历史，补上已落地的新回答。
-  // 失败时上面按 20s→40s→80s→160s→300s 退避，不会每次轮询都打模型。
+  // 同一轮失败不自动重发；手动重试或有新一轮回答才再整理。
   useEffect(() => {
     if (!sid) return
     const id = setInterval(() => {
@@ -1971,6 +1967,30 @@ function MergedPane({ actRender }) {
   })
 }
 
+/* ── 固定入口：右侧栏「活动与用量」面板的常驻开关 ───────────────── */
+
+let PANE_CTX = null
+function PaneSwitch() {
+  const open = () => {
+    try { if (host && typeof host.revealPane === 'function') host.revealPane(ID + ':usage') } catch (e) {}
+    try {
+      const collapsed = Array.from(document.querySelectorAll('button')).some((b) => (b.getAttribute('aria-label') || '') === '显示右侧栏')
+      if (collapsed && PANE_CTX && typeof PANE_CTX.runAction === 'function') PANE_CTX.runAction('view.toggleRightSidebar')
+    } catch (e) {}
+  }
+  return jsx('button', {
+    type: 'button',
+    'data-h00-switch': '1',
+    title: '打开右侧「00活动与用量」面板',
+    'aria-label': '打开 00活动与用量 面板',
+    onClick: open,
+    style: { display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '2px 8px', height: '24px', borderRadius: '6px',
+      border: '1px solid var(--ui-stroke-secondary, rgba(128,128,128,.25))', background: 'transparent', color: 'inherit',
+      fontSize: '12px', cursor: 'pointer', whiteSpace: 'nowrap' },
+    children: [jsx('span', { 'aria-hidden': 'true', children: '◉' }), jsx('span', { children: '活动与用量' })]
+  })
+}
+
 /* ── 注册 ─────────────────────────────────────────────────────── */
 
 export default {
@@ -1978,6 +1998,7 @@ export default {
   name: '00活动与用量',
   register(ctx) {
     restFn = ctx.rest
+    PANE_CTX = ctx
     // 活动（h00-activity-usage）内嵌：拿它的 pane render，注册进本插件的合并面板
     let actRender = null
     try {
@@ -1989,9 +2010,18 @@ export default {
       id: 'usage',
       area: 'panes',
       title: '00活动与用量',
-      data: { placement: 'right', width: '300px' },
+      data: { placement: 'right', width: '300px', uncloseable: true },
       render: () => jsx(MergedPane, { actRender })
     })
+    // 常驻开关：标题栏右侧、底部状态栏（经典界面可见）；命令面板任何界面都有入口。
+    // 每个区域单独 try，避免某个界面不支持的 slot 阻断后面的命令注册。
+    try { ctx.register({ id: 'titlebtn', area: TITLEBAR_AREAS.right, order: 120, render: () => jsx(PaneSwitch, {}) }) } catch (e) {}
+    try { ctx.register({ id: 'statusbtn', area: STATUSBAR_AREAS.right, order: 120, render: () => jsx(PaneSwitch, {}) }) } catch (e) {}
+    try {
+      ctx.register({ id: 'open', area: PALETTE_AREA,
+        data: { id: 'h00-activity-usage.open', label: '00活动与用量：打开右侧面板', keywords: ['活动', '用量', 'token', '额度', 'usage', 'activity'],
+          run: () => { try { if (host && typeof host.revealPane === 'function') host.revealPane(ID + ':usage') } catch (e) {} } } })
+    } catch (e) {}
     // 本插件(重新)加载后，把合并面板提到右栏最前（只保留这一个标签）
     setTimeout(() => {
       try { host && host.revealPane && host.revealPane(ID + ':usage') } catch (e) {}

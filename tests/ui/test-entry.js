@@ -127,7 +127,8 @@ async function main() {
   const firstPlan = activityPlan(sampleMsgs, null, false)
   assert(firstPlan && firstPlan.digest.includes('第一问') && firstPlan.digest.includes('第二问'), 'first run digest includes whole conversation')
   assert(firstPlan.digest.includes('第一答') && firstPlan.digest.includes('第二答'), 'first run digest includes earlier answers')
-  assert(friendlyErr(new Error('request timed out after 30s: llm.oneshot')).includes('自动再试'), 'timeout message promises automatic retry')
+  const timeoutText = friendlyErr(new Error('request timed out after 30s: llm.oneshot'))
+  assert(timeoutText.includes('再试一次') && !timeoutText.includes('自动再试'), 'timeout must offer manual retry only')
   const unchanged = { fp: firstPlan.fp, acts: [{ title: '已有活动', status: 'ongoing' }] }
   assert(activityPlan(sampleMsgs, unchanged, false) === null, 'unchanged conversation does not call model repeatedly')
   const placeholder = { fp: firstPlan.fp, acts: [] }
@@ -138,6 +139,7 @@ async function main() {
 
   // ① 只注册一个合并面板：00活动与用量
   const panes = []
+  const extra = []
   let restCalls = []
   const daily = { ok: true, today: '2026-12-28', days: { '2026-12-28': { in: 1200000, out: 500000, cache: 0, calls: 2, total: 1700000, agents: {} } }, models: { 'deepseek-v4.1-flash': 1700000 }, model_providers: [{ model: 'deepseek-v4.1-flash', provider: 'custom', total: 1700000 }], agents: [], totals: { in: 1200000, out: 500000, cache: 0, calls: 2, total: 1700000 } }
   const usage = { ok: true, agents: [] }
@@ -145,12 +147,16 @@ async function main() {
   pluginDefault.register({
     storage: { get: async () => null, set: async () => true },
     rest: async (path) => { restCalls.push(path); if (path.startsWith('/daily')) return daily; if (path.startsWith('/usage')) return usage; if (path.startsWith('/balances')) return balances; return { ok: true } },
-    register: (c) => { panes.push(c) }
+    register: (c) => { if (c.area === 'panes') panes.push(c); else extra.push(c) }
   })
   assert(panes.length === 1, 'plugin registers exactly one right-pane')
   eq(panes[0].id, 'usage', 'pane id')
   eq(panes[0].title, '00活动与用量', 'pane title')
   eq(panes[0].data.placement, 'right', 'pane is right sidebar')
+  eq(panes[0].data.uncloseable, true, 'only pane is uncloseable so a misclick cannot switch the plugin off')
+  const exIds = extra.map((c) => c.id)
+  assert(exIds.includes('titlebtn') && exIds.includes('statusbtn') && exIds.includes('open'), 'permanent title/status switches and palette opener registered: ' + JSON.stringify(exIds))
+  assert(extra.find((c) => c.id === 'open').data.label.includes('打开右侧面板'), 'palette opener has an explicit label')
   eq(pluginDefault.name, '00活动与用量', 'plugin name')
 
   // ② 三份额度的显示顺序固定：GPT → DeepSeek → WorkBuddy
