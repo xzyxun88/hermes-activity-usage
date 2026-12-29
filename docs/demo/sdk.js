@@ -11,7 +11,7 @@ const msgs = []
 let t = NOW - 9 * 60000
 const dialog = [
   ['user', '帮我把这个插件的 README 和 Release 说明写清楚，要让第一次看到的人知道它是什么、Windows 怎么装、装完怎么用。'],
-  ['assistant', '好的。我会先补功能截图和徽章，再写 Windows 安装步骤、使用说明、额度配置和常见问题，最后更新 v1.0.3 的 Release 说明。'],
+  ['assistant', '好的。我会先补功能截图和徽章，再写 Windows 安装步骤、使用说明、额度配置和常见问题，最后更新 0.1.0 的 Release 说明。'],
   ['user', '再检查一下刷新按钮，点完要能看出是不是刷新了；模型被占用的时候别清空之前的活动。'],
   ['assistant', '已核对：活动区和用量区都会显示「正在刷新…」以及完成后的时间和用时；当前对话正在回复时会保留上次整理的活动，不会报错或清空。']
 ]
@@ -23,7 +23,7 @@ for (const [role, text] of dialog) {
 }
 // 最后再补一轮，让演示中的活动显得刚整理完
 msgs.push({ role: 'user', text: '好了，就这样发布吧。', row_id: 'u9', timestamp: NOW - 60000 })
-msgs.push({ role: 'assistant', text: '已发布 v1.0.3，README、Release 说明和安装包都已更新。', row_id: 'a9', timestamp: NOW - 30000 })
+msgs.push({ role: 'assistant', text: '已发布 v0.1.0，README、Release 说明和安装包都已更新。', row_id: 'a9', timestamp: NOW - 30000 })
 
 const ACTS = [
   { emoji: '', title: '重写 README 与 Release 说明', status: 'done',

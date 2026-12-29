@@ -1,6 +1,6 @@
 # 00活动与用量 · 接手手册
 
-适用 CHANGELOG v1.0.4。package.json 是测试工具的版本。桌面源码在 源文件/桌面/plugin.js，后端在 源文件/后端/dashboard。项目 README 记录用户入口。Hermes 宿主提供桌面 API，测试使用 SDK 桩、临时库和 jsdom，不需要真实聊天或 API 密钥。
+适用 CHANGELOG 0.1.0。各文件版本号统一为 0.1.0（项目仍属内测，统一用 0.x；历史记录里的 1.0.x 是早期误编号）。桌面源码在 源文件/桌面/plugin.js，后端在 源文件/后端/dashboard。项目 README 记录用户入口。Hermes 宿主提供桌面 API，测试使用 SDK 桩、临时库和 jsdom，不需要真实聊天或 API 密钥。
 
 ## 只验证，不部署
 

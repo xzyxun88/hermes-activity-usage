@@ -1,7 +1,7 @@
 {
   "name": "h00-activity-usage",
   "label": "00活动与用量",
-  "version": "1.0.0",
+  "version": "0.1.0",
   "description": "只读数据接口：活动辅助归纳、Token 用量、最近 14 天用量与三份额度。",
   "tab": { "hidden": true },
   "entry": "index.js",

@@ -4,7 +4,7 @@
 只读数据路由在 dashboard/plugin_api.py；本文件只声明版本，后台注册交给 Hermes 插件管理器。
 """
 
-__version__ = "1.0.0"
+__version__ = "0.1.0"
 
 
 def register(ctx) -> None:  # noqa: ARG001
