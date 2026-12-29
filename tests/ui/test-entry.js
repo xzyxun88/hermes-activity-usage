@@ -1,3 +1,4 @@
+const { host } = require('@hermes/plugin-sdk')
 const React = require('react')
 const { createRoot } = require('react-dom/client')
 const { act } = React
@@ -173,9 +174,105 @@ async function main() {
   assert(ig < ids && ids < iwb, 'quota order GPT -> DeepSeek -> WorkBuddy')
   assert(restCalls.some((p) => p.startsWith('/daily')) && restCalls.some((p) => p.startsWith('/balances')), 'own daily/balances backend endpoints called')
   assert(restCalls.every((p) => !p.includes('/h00-activity-usage/')), 'rest path is relative to own namespace')
+  // ③ 刷新要有看得见的反馈：点「刷新用量与余额」后出现结果行（时间 + 用时）
+  const refBtn = document.querySelector('[aria-label="刷新用量与余额"]')
+  assert(!!refBtn, 'usage refresh button exists')
+  assert(!txt.includes('已刷新 '), 'no refresh result line before clicking')
+  await act(async () => {
+    refBtn.click()
+    await new Promise((r) => setTimeout(r, 120))
+  })
+  const txt2 = document.body.textContent || ''
+  assert(/✓ 已刷新 \d{2}:\d{2}:\d{2} · 用时 \d+\.\d 秒/.test(txt2), 'clicking refresh shows visible result with time and duration: ' + txt2.slice(-320))
   console.log('SINGLE PANE + QUOTA ORDER TESTS PASSED')
-  console.log('ALL UI + MERGE TESTS PASSED')
+
+  // ④ 降级与缓存：模型不可用/返回空时，保留上一次整理好的活动，且记下失败用于退避重试
+  const { saveCache, loadCache, askModel, activityRun, failures, setStore } = window.__TEST__
+  const mem = {}
+  setStore({ get: (k, d) => (k in mem ? mem[k] : d), set: (k, v) => { mem[k] = v } })
+  const sidT = 'sid-for-tests'
+  const oldAct = { title: '旧活动', summary: '旧内容', update: '旧进展', status: 'ongoing', progress: [] }
+  saveCache(sidT, 'delta1:u9:a9', [oldAct])
+  const saved1 = JSON.parse(JSON.stringify(loadCache()[sidT]))
+  assert(saved1.acts.length === 1 && saved1.acts[0].title === '旧活动', 'first save stores activities')
+  saveCache(sidT, 'delta1:u10:a10', [])
+  const afterEmpty = loadCache()[sidT]
+  eq(afterEmpty.fp, saved1.fp, 'empty result must not overwrite cached fingerprint')
+  eq(afterEmpty.at, saved1.at, 'empty result must not overwrite cached time')
+  eq(afterEmpty.acts[0].title, '旧活动', 'empty result keeps previous activities')
+  saveCache('sid-empty', 'delta1:x', [])
+  assert(!loadCache()['sid-empty'], 'empty result creates no placeholder entry')
+  // 带会话调用失败 -> 退到任务后端（不带 session_id）再试一次
+  host.state.focusedSessionId.set('rt-T')
+  host.state.focusedStoredSessionId.set('sid-T')
+  host.state.activeSessionId.set('sid-T')
+  const calls = []
+  host.request = async (method, p) => {
+    calls.push({ method, p })
+    if (p && p.session_id) throw new Error('request timed out after 30s: llm.oneshot')
+    return { text: JSON.stringify([{ title: '备用模型整理的活动', status: 'ongoing', summary: '', progress: [] }]) }
+  }
+  const got = await askModel('sid-T', 'digest')
+  assert(Array.isArray(got) && got.length === 1 && got[0].title === '备用模型整理的活动', 'askModel falls back to task backend without session_id')
+  eq(calls.length, 2, 'one call with session_id then one fallback call')
+  eq(calls[0].p.session_id, 'rt-T', 'primary call uses focused runtime id')
+  assert(!('session_id' in calls[1].p), 'fallback call omits session_id')
+  // 两次都失败：抛出合并后的原因
+  calls.length = 0
+  host.request = async (method, p) => { calls.push(p); throw new Error(p && p.session_id ? '429 频率限制' : '备用也失败了') }
+  let errBoth = null
+  try { await askModel('sid-T', 'digest') } catch (e) { errBoth = e }
+  assert(!!errBoth && /当前会话模型没整理出来/.test(errBoth.message) && /备用模型也没成功/.test(errBoth.message), 'both failures combine both reasons: ' + (errBoth && errBoth.message))
+  // 运行期失败：不覆盖已有缓存，并记下失败（供退避重试）
+  const beforeRun = loadCache()[sidT]
+  let errRun = null
+  try { await activityRun(sidT, { fp: 'delta1:u11:a11', digest: 'x' }, true) } catch (e) { errRun = e }
+  assert(!!errRun, 'activityRun throws when both model routes are unavailable')
+  const afterRun = loadCache()[sidT]
+  eq(afterRun.fp, beforeRun.fp, 'failed run keeps previous fingerprint')
+  eq(afterRun.at, beforeRun.at, 'failed run keeps previous timestamp')
+  eq(afterRun.acts[0].title, '旧活动', 'failed run keeps previous activities')
+  const failRec = failures().get(sidT)
+  assert(!!failRec && failRec.fp === 'delta1:u11:a11' && failRec.retries === 1 && typeof failRec.at === 'number', 'failure recorded with retry count for backoff')
+  // 会话 id 暂未就绪（如热重载瞬间）：不报错卡住，直接退到不带 session_id 的调用
+  host.state.focusedSessionId.set('')
+  let calledNoSession = 0
+  host.request = async (method, p) => { calledNoSession++; assert(!('session_id' in p), 'no session_id when runtime id missing'); return { text: JSON.stringify([{ title: '无会话也能整理', status: 'ongoing' }]) } }
+  const got2 = await askModel('sid-T', 'digest')
+  eq(calledNoSession, 1, 'missing runtime id goes straight to fallback')
+  assert(got2[0].title === '无会话也能整理', 'fallback works when runtime id missing')
+  console.log('FALLBACK + CACHE RETENTION TESTS PASSED')
+
+  // ⑤ 对话正在回复（模型被占用）时：显示之前整理好的活动 + 提示，不报错、不抢模型
   root.unmount()
+  document.body.innerHTML = '<div id="root2"></div>'
+  const root2 = createRoot(document.getElementById('root2'))
+  saveCache('sid-busy', 'delta1:u0:a0', [{ title: '之前整理的活动', summary: '旧摘要', update: '旧进展', status: 'ongoing', progress: [] }])
+  host.state.focusedStoredSessionId.set('sid-busy')
+  host.state.activeSessionId.set('sid-busy')
+  host.state.focusedSessionId.set('rt-busy')
+  host.state.busy.set(true)
+  let oneshotCalls = 0
+  host.request = async (method) => {
+    if (method === 'session.history') return { messages: [
+      { role: 'user', text: '新的问题', row_id: 'u2', timestamp: 1 },
+      { role: 'assistant', text: '新的回答', row_id: 'a2', timestamp: 2 }
+    ] }
+    if (method === 'llm.oneshot') { oneshotCalls++; throw new Error('should not be called while busy') }
+    return null
+  }
+  await act(async () => {
+    root2.render(panes[0].render())
+    await new Promise((r) => setTimeout(r, 150))
+  })
+  const txt3 = document.body.textContent || ''
+  assert(txt3.includes('之前整理的活动'), 'cached activity still shown while chat is busy: ' + txt3.slice(-400))
+  assert(txt3.includes('对话正在回复'), 'busy notice shown instead of error: ' + txt3.slice(-400))
+  assert(!/活动暂时没更新|这次整理没成功|还没有整理出活动/.test(txt3), 'no error text while chat is busy')
+  eq(oneshotCalls, 0, 'model is not called while chat is busy')
+  root2.unmount()
+  console.log('BUSY SHOWS PREVIOUS CONTENT TESTS PASSED')
+  console.log('ALL UI + MERGE TESTS PASSED')
   process.exit(0)
 }
 main().catch((e) => { console.error(e.stack || e); process.exit(1) })

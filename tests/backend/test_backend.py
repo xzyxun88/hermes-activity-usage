@@ -68,9 +68,10 @@ def main():
             app = FastAPI(); app.include_router(api.router)
             c = TestClient(app)
             j = c.get("/usage?refresh=1").json()
-            assert j == u
+            # fetched_at 精确到秒，两次取数跨秒时会不同；比较除时间戳外的全部内容
+            assert {**j, "fetched_at": ""} == {**u, "fetched_at": ""}, (j, u)
             j = c.get("/daily?refresh=1").json()
-            assert j == d
+            assert {**j, "fetched_at": ""} == {**d, "fetched_at": ""}, (j, d)
             print("PASS 路由 /usage /daily 通过 TestClient 实测")
         except ImportError as exc:
             print("SKIP TestClient:", exc)

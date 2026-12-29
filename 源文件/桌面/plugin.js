@@ -185,10 +185,14 @@ function useFetch(getPath, intervalMs) {
   }, [])
 
   async function refresh() {
-    if (busy) return
+    if (busy) return { ok: false, skipped: true }
     setBusy(true)
+    const t0 = Date.now()
     try {
-      await load(true)
+      const r = await load(true)
+      return { ok: !!(r && r.ok !== false), data: r, ms: Date.now() - t0 }
+    } catch (e) {
+      return { ok: false, error: errText(e), ms: Date.now() - t0 }
     } finally {
       setBusy(false)
       setTick((n) => n + 1)
@@ -317,6 +321,10 @@ const CSS_B = `
 .wx-ib { display:inline-flex; align-items:center; justify-content:center; width:24px; height:24px; border-radius:6px; color:var(--ui-text-tertiary, #8a8a8a); cursor:pointer; flex:0 0 auto; }
 .wx-ib:hover { background:rgba(255,255,255,.06); color:var(--ui-text-primary, inherit); }
 .wx-ib.on svg { animation: wb-spin .9s linear infinite; }
+.wx-note { flex:0 0 auto; display:flex; align-items:center; gap:5px; margin:0 12px 2px; padding:3px 8px; border-radius:6px; font-size:10.5px; line-height:1.5; color:var(--ui-text-secondary, #9a9a9a); background:color-mix(in srgb, var(--ui-text-primary, #888) 7%, transparent); }
+.wx-note.ok { color:#7fb58a; background:rgba(127,181,138,.10); }
+.wx-note.fail { color:#e0a35c; background:rgba(224,163,92,.10); }
+.wx-note.running { color:var(--ui-text-secondary, #9a9a9a); }
 .wx-tabs { display:flex; align-items:center; gap:11px; padding:2px 12px 4px; }
 .wx-tab { font-size:11px; color:rgba(255,255,255,.42); cursor:pointer; font-weight:450; user-select:none; }
 .wx-tab:hover { color:rgba(255,255,255,.7); }
@@ -516,11 +524,44 @@ function Usage() {
     } catch (e) {}
   }, [])
   const data = f.data
+  const [refNote, setRefNote] = useState(null)
+  const refreshing = f.busy || bal.busy
+  const doRefresh = async () => {
+    if (refreshing) return
+    const t0 = Date.now()
+    setRefNote({ state: 'running', at: t0 })
+    let a = null
+    let b = null
+    try {
+      const rs = await Promise.all([f.refresh(), bal.refresh()])
+      a = rs[0]; b = rs[1]
+    } catch (e) {}
+    const ok = !!(a && a.ok && b && b.ok)
+    const at = Date.now()
+    setRefNote({ state: ok ? 'ok' : 'fail', at, ms: at - t0 })
+    try {
+      if (host && typeof host.notify === 'function') {
+        host.notify({
+          kind: 'info',
+          message: ok
+            ? '00活动与用量：已刷新（' + clockOf(new Date(at).toISOString()).slice(0, 8) + '）'
+            : '00活动与用量：刷新没成功，仍显示之前的统计'
+        })
+      }
+    } catch (e) {}
+  }
+  const noteText = refNote
+    ? refNote.state === 'running'
+      ? '正在刷新用量与余额…'
+      : refNote.state === 'ok'
+        ? '✓ 已刷新 ' + clockOf(new Date(refNote.at).toISOString()).slice(0, 8) + ' · 用时 ' + ((refNote.ms || 0) / 1000).toFixed(1) + ' 秒'
+        : '刷新失败，仍显示之前统计的用量' + (bal.err || f.err ? '（' + String(bal.err || f.err).slice(0, 80) + '）' : '')
+    : ''
   const head = jsxs('div', { className: 'wx-bar', children: [
     jsx('span', { className: 'wx-t', children: 'Token 消耗' }),
-    jsx('span', { className: f.busy ? 'wx-ib on' : 'wx-ib', title: '立即刷新', onClick: () => { f.refresh(); bal.refresh() }, children: jsx(IcoRefresh, { key: 'r' }) })
+    jsx('span', { className: refreshing ? 'wx-ib on' : 'wx-ib', title: refreshing ? '正在刷新…' : '立即刷新', 'aria-label': '刷新用量与余额', onClick: doRefresh, children: jsx(IcoRefresh, { key: 'r' }) })
   ] })
-  const shell = (inner) => jsxs('div', { className: 'wx-wrap', children: [jsx('style', { children: CSS + CSS_B }), head, jsx('div', { className: 'wx-main', children: inner })] })
+  const shell = (inner) => jsxs('div', { className: 'wx-wrap', children: [jsx('style', { children: CSS + CSS_B }), head, noteText ? jsx('div', { className: 'wx-note ' + ((refNote && refNote.state) || ''), children: noteText }) : null, jsx('div', { className: 'wx-main', children: inner })] })
   if (f.loading) return shell(jsx('div', { className: 'wx-empty', children: '正在统计 Token 活动…' }))
   if (f.err && !data) return shell(jsx('div', { className: 'wx-err', children: 'Token 统计读取失败：' + f.err }))
   if (!data || data.ok === false) return shell(jsx('div', { className: 'wx-err', children: 'Token 统计不可用：' + ((data && data.error) || '无数据') }))
@@ -697,6 +738,8 @@ const ActivityPlugin = (() => {
 const ID = 'h00-activity-usage'
 const FP_KEY = 'am.cache.v5'
 const MIN_GAP_MS = 20000 // 两次模型归纳之间至少隔 20 秒
+const RETRY_BASE_MS = 45000 // 整理失败后的自动重试退避：45 秒起，逐次翻倍
+const RETRY_MAX_MS = 300000 // 最长 5 分钟重试一次（期间一直显示旧内容）
 
 /* ── 文本清理 ─────────────────────────────────────────────────────── */
 
@@ -893,7 +936,14 @@ function loadCache() {
 function saveCache(sid, fp, acts) {
   try {
     const all = loadCache()
-    all[sid] = { fp, at: Date.now(), acts }
+    const prev = all[sid]
+    if (!Array.isArray(acts) || !acts.length) {
+      // 永远不用空结果覆盖已有活动：保留上一次成功整理的内容和时间
+      if (!prev || !Array.isArray(prev.acts) || !prev.acts.length) return
+      all[sid] = { ...prev }
+    } else {
+      all[sid] = { fp, at: Date.now(), acts }
+    }
     // 只留最近 12 个对话
     const keys = Object.keys(all).sort((a, b) => (all[b].at || 0) - (all[a].at || 0))
     for (const k of keys.slice(12)) delete all[k]
@@ -1036,6 +1086,7 @@ async function activityRun(sid, plan, manual) {
   const cache = loadCache()[sid]
   if (!manual && cache?.fp === plan.fp && cache.acts?.length) return
   const failed = activityFailures.get(sid)
+  const prevFail = failed?.fp === plan.fp ? failed : null
   if (!manual && failed?.fp === plan.fp) throw failed.error
   activityFailures.delete(sid)
   const job = (async () => {
@@ -1044,7 +1095,7 @@ async function activityRun(sid, plan, manual) {
       if (!Array.isArray(out) || !out.length) throw new Error('未取得有效活动')
       if (loadCache()[sid]?.fp === cache?.fp) saveCache(sid, plan.fp, out)
     } catch(e) {
-      activityFailures.set(sid,{fp:plan.fp,error:e})
+      activityFailures.set(sid,{fp:plan.fp,error:e,at:Date.now(),retries:(prevFail?.retries||0)+1})
       if (activityFailures.size>128) activityFailures.delete(activityFailures.keys().next().value)
       throw e
     }
@@ -1054,13 +1105,32 @@ async function activityRun(sid, plan, manual) {
 }
 async function askModel(sid, digest) {
   const params = { instructions: PROMPT, input: digest, max_tokens: 6000, temperature: 0.2 }
+  const readText = (r) => (r?.text ?? r?.result?.text ?? (typeof r === 'string' ? r : ''))
   const runtimeId = host.state.focusedSessionId?.get?.()
   const stored = host.state.focusedStoredSessionId?.get?.()
-  if (!runtimeId || (stored || runtimeId) !== sid) throw new Error('会话尚未就绪，稍后点「再试一次」')
-  const r = await host.request('llm.oneshot', { ...params, session_id: runtimeId })
-  const text = r?.text ?? r?.result?.text ?? (typeof r === 'string' ? r : '')
-  if (!text || !String(text).trim()) throw new Error('模型没有返回内容')
-  return parseActs(text)
+  const sameSession = !!(runtimeId && (stored || runtimeId) === sid)
+  let err1 = null
+  if (sameSession) {
+    // 优先走当前会话自己的模型（与对话一致，不额外计费）
+    try {
+      const r = await host.request('llm.oneshot', { ...params, session_id: runtimeId })
+      const text = readText(r)
+      if (text && String(text).trim()) return parseActs(text)
+      err1 = new Error('模型没有返回内容')
+    } catch (e) { err1 = e }
+  }
+  // 会话还没就绪、或带会话的调用失败（比如当前会话模型正被占用/限流）：退一步用任务后端再试一次，
+  // 不占用当前对话的模型；两次都失败才报错，界面仍保留上一次整理好的活动。
+  try {
+    const r = await host.request('llm.oneshot', params)
+    const text = readText(r)
+    if (text && String(text).trim()) return parseActs(text)
+    throw new Error('模型没有返回内容')
+  } catch (e) {
+    const second = friendlyErr(e)
+    if (err1) throw new Error('当前会话模型没整理出来（' + friendlyErr(err1) + '），改用备用模型也没成功（' + second + '）')
+    throw e
+  }
 }
 
 /* ── 样式（全走主题变量） ─────────────────────────────────────────── */
@@ -1073,6 +1143,10 @@ const CSS = `
 .am-rbtn { position:absolute; right:10px; top:50%; transform:translateY(-50%); width:28px; height:28px; border-radius:50%; display:inline-flex; align-items:center; justify-content:center; color:var(--ui-text-secondary, #a8a8a8); background:color-mix(in srgb, var(--ui-text-primary, #888) 10%, transparent); cursor:pointer; }
 .am-rbtn:hover { background:color-mix(in srgb, var(--ui-text-primary, #888) 16%, transparent); color:var(--ui-text-primary, inherit); }
 .am-rbtn.on { color:var(--ui-text-primary, inherit); background:color-mix(in srgb, var(--ui-text-primary, #888) 20%, transparent); }
+.am-rbtn.spin svg { animation: wb-spin .9s linear infinite; }
+.am-note { flex:0 0 auto; margin:0 12px 6px; padding:5px 9px; border-radius:7px; font-size:11px; line-height:1.5; text-align:left; color:var(--ui-text-secondary, #a0a0a0); background:color-mix(in srgb, var(--ui-text-primary, #888) 7%, transparent); }
+.am-note.ok { color:#7fb58a; background:rgba(127,181,138,.10); }
+.am-note.warn { color:#d9a05b; background:rgba(217,160,91,.10); }
 .am-lbtn { position:absolute; left:8px; top:50%; transform:translateY(-50%); width:28px; height:28px; border-radius:8px; display:inline-flex; align-items:center; justify-content:center; color:var(--ui-text-tertiary, #8a8a8a); cursor:pointer; }
 .am-lbtn:hover { background:color-mix(in srgb, var(--ui-text-primary, #888) 8%, transparent); color:var(--ui-text-primary, inherit); }
 .am-lbtn.on { color:var(--ui-text-primary, inherit); background:color-mix(in srgb, var(--ui-text-primary, #888) 16%, transparent); }
@@ -1462,12 +1536,18 @@ function Memo() {
   const [adding, setAdding] = useState(false)
   const [nt, setNt] = useState('')
   const [nu, setNu] = useState('')
+  const [updatedAt, setUpdatedAt] = useState(0) // 上次成功整理活动的时间（ms）
+  const [pending, setPending] = useState(false) // 有新对话还没整理进活动
+  const [manualNote, setManualNote] = useState('') // 手动点刷新后的可见反馈
   const force = useRef('')
   const lastTry = useRef(0)
   const timer = useRef(null)
   const lastSid = useRef('')
+  const manualRef = useRef(false)
   const kickManual = () => {
     if (!sid) return
+    manualRef.current = true
+    setManualNote('正在重新整理活动…')
     force.current = sid
     lastTry.current = 0
     setTick((n) => n + 1)
@@ -1486,6 +1566,10 @@ function Memo() {
       setHidden([])
       setDoneKeys([])
       setPhase('idle')
+      setUpdatedAt(0)
+      setPending(false)
+      setManualNote('')
+      manualRef.current = false
       return
     }
     const usr0 = userOf(sid)
@@ -1496,24 +1580,54 @@ function Memo() {
     const renderCache = c => {
       setRaw(c?.acts || [])
       setActs(mergeActs(c?.acts || [], userOf(sid)))
+      setUpdatedAt((c && c.at) || 0)
+      setPending(false)
       setErr(''); setPhase('ready')
     }
     if (lastSid.current !== sid) {
       lastSid.current = sid
       lastTry.current = 0
+      manualRef.current = false
+      setManualNote('')
+      setPending(false)
     }
     renderCache(cached)
+    const failNote = (fe) => '这次整理没成功：' + fe + (cached?.acts?.length ? '（已保留原内容）' : '')
     ;(async () => {
       try {
         const msgs = await readHistory(sid)
         if (!alive) return
         const forceNow = force.current === sid
         const plan = activityPlan(msgs, loadCache()[sid], forceNow)
-        if (!plan) return
+        if (!plan) {
+          setPending(false)
+          if (forceNow || manualRef.current) {
+            manualRef.current = false
+            setManualNote((cached?.acts?.length ? '活动已是最新 · ' : '现在还没有可整理的内容 · ') + clockOf(new Date().toISOString()).slice(0, 8))
+          }
+          return
+        }
         if (plan.baseline) { saveCache(sid, plan.fp, cached?.acts || []); return }
+        setPending(true)
+        if (busy) {
+          // 对话正在回复、模型被占用：不抢当前会话的模型；先显示之前整理的内容，回复结束后自动再来
+          setErr('')
+          setPhase(cached?.acts?.length ? 'ready' : 'loading')
+          // 手动点的刷新也一并排队：去掉“正在重新整理”的忙碌字样，由下方“对话正在回复”提示接手
+          if (manualNote === '正在重新整理活动…') setManualNote('')
+          return
+        }
         const failed = activityFailures.get(sid)
         if (!forceNow && failed?.fp === plan.fp) {
-          setErr(friendlyErr(failed.error)); setPhase(cached?.acts?.length ? 'ready' : 'error'); return
+          const backoff = Math.min(RETRY_MAX_MS, RETRY_BASE_MS * Math.pow(2, Math.max(0, (failed.retries || 1) - 1)))
+          if (Date.now() - (failed.at || 0) < backoff) {
+            const fe = friendlyErr(failed.error)
+            setErr(fe)
+            setPhase(cached?.acts?.length ? 'ready' : 'error')
+            if (manualRef.current) { manualRef.current = false; setManualNote(failNote(fe)) }
+            return
+          }
+          activityFailures.delete(sid)
         }
         setPhase('loading')
         const wait = forceNow || activityPending.has(sid) ? 0 : Math.max(0, lastTry.current + MIN_GAP_MS - Date.now())
@@ -1525,13 +1639,22 @@ function Memo() {
             await activityRun(sid, plan, forceNow)
             if (alive) {
               renderCache(loadCache()[sid])
+              if (manualRef.current) { manualRef.current = false; setManualNote('活动已更新 · ' + clockOf(new Date().toISOString()).slice(0, 8)) }
             }
           } catch (e) {
-            if (alive) { setErr(friendlyErr(e)); setPhase(cached?.acts?.length ? 'ready' : 'error') }
+            if (alive) {
+              const fe = friendlyErr(e)
+              setErr(fe); setPhase(cached?.acts?.length ? 'ready' : 'error')
+              if (manualRef.current) { manualRef.current = false; setManualNote(failNote(fe)) }
+            }
           }
         }, wait)
       } catch (e) {
-        if (alive) { setErr(friendlyErr(e)); setPhase(cached?.acts?.length ? 'ready' : 'error') }
+        if (alive) {
+          const fe = friendlyErr(e)
+          setErr(fe); setPhase(cached?.acts?.length ? 'ready' : 'error')
+          if (manualRef.current) { manualRef.current = false; setManualNote(failNote(fe)) }
+        }
       }
     })()
     return () => { alive = false; clearTimeout(timer.current) }
@@ -1687,7 +1810,7 @@ function Memo() {
           cur
             ? null
             : jsx('span', {
-                className: 'am-rbtn am-rbtn2',
+                className: 'am-rbtn am-rbtn2' + (phase === 'loading' || manualNote === '正在重新整理活动…' ? ' spin' : ''),
                 title: '重新整理活动',
                 onClick: () => { kickManual() },
                 children: jsx(IcoRefresh, { key: 'rf' })
@@ -1731,6 +1854,12 @@ function Memo() {
             : null
         ]
       }),
+      manualNote
+        ? jsx('div', {
+            className: 'am-note' + (/没成功|失败/.test(manualNote) ? ' warn' : /已更新|已是最新/.test(manualNote) ? ' ok' : ''),
+            children: manualNote
+          })
+        : null,
       !cur && adding
         ? jsxs('div', {
             className: 'am-add',
@@ -1776,14 +1905,14 @@ function Memo() {
             : phase === 'loading' && acts.length === 0
               ? jsxs('div', {
                   className: 'am-mid',
-                  children: [jsx('div', { className: 'am-spin', key: 'sp' }), jsx('div', { key: 't', children: '正在把这段对话整理成活动…' })]
+                  children: [jsx('div', { className: 'am-spin', key: 'sp' }), jsx('div', { key: 't', children: busy ? '对话还在回复，结束后会自动整理活动…' : '正在把这段对话整理成活动…' })]
                 })
               : phase === 'error' && acts.length === 0
                 ? jsxs('div', {
                     className: 'am-mid',
                     children: [
-                      jsx('div', { key: 'e', className: 'am-err', children: '这次没整理出来：' + err }),
-                      jsx('button', { key: 'b', className: 'am-btn', onClick: () => kickManual(), children: '再试一次' })
+                      jsx('div', { key: 'e', children: '还没有整理出活动' + (err ? '：' + err : '') + '\n稍后会自动再试；也可以现在手动重试。' }),
+                      jsx('button', { key: 'b', className: 'am-btn', onClick: () => kickManual(), children: '立即重试' })
                     ]
                   })
                 : acts.length === 0
@@ -1798,7 +1927,17 @@ function Memo() {
                       children: [
                         phase === 'loading'
                           ? jsx('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', padding: '4px 14px 6px', fontSize: '11px', color: 'var(--ui-text-tertiary, #8a8a8a)' }, children: [jsx('div', { className: 'am-spin', style: { width: '12px', height: '12px' } }), '有新消息，正在重新整理…'] })
-                          : null,
+                          : err
+                            ? jsxs('div', {
+                                className: 'am-note warn',
+                                children: [
+                                  jsx('span', { children: '活动暂时没更新：' + err + (updatedAt ? '（先显示 ' + clockOf(new Date(updatedAt).toISOString()).slice(0, 5) + ' 整理的内容，稍后自动重试）' : '（已保留之前的内容）') }),
+                                  jsx('span', { style: { marginLeft: '6px', textDecoration: 'underline', cursor: 'pointer', whiteSpace: 'nowrap' }, onClick: () => kickManual(), children: '立即重试' })
+                                ]
+                              })
+                            : pending && busy
+                              ? jsx('div', { className: 'am-note', children: '对话正在回复，结束后会自动更新活动' + (updatedAt ? '（先显示 ' + clockOf(new Date(updatedAt).toISOString()).slice(0, 5) + ' 整理的内容）' : '') })
+                              : null,
                         shown.length === 0
                           ? jsx('div', { className: 'am-mid', children: '这个筛选下没有活动。' })
                           : groups.map((g) =>
