@@ -1,5 +1,6 @@
 node_modules/
 tests/ui/.build/
+docs/demo/bundle.js
 dist/
 __pycache__/
 *.pyc

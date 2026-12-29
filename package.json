@@ -1,6 +1,6 @@
 {
   "name": "h00-activity-usage",
-  "version": "1.0.0",
+  "version": "1.0.4",
   "private": true,
   "description": "00活动与用量 — UI test harness",
   "scripts": {
