@@ -4,7 +4,7 @@
 // 然后用 Chrome 打开 docs/demo/index.html 截图。
 import React from 'react'
 import { createRoot } from 'react-dom/client'
-import plugin from '../../源文件/桌面/plugin.js'
+import plugin from '../../desktop/plugin.js'
 import { REST } from './sdk.js'
 
 const store = {}

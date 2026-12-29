@@ -1,0 +1,22 @@
+name: h00-activity-usage
+version: 0.1.1
+description: "00活动与用量：右栏当前对话活动 + Token 用量 + 三份额度（只读本地数据）。"
+author: 00活动与用量 contributors
+license: MIT
+requires_hermes: ">=1.1.2"
+kind: standalone
+provides_tools: []
+provides_hooks: []
+provides_middleware: []
+requires_env: []
+optional_env:
+  - name: WORKBUDDY_API_KEY
+    description: "可选：WorkBuddy 剩余积分面板。令牌由 Hermes 保管，仅用于向 WorkBuddy 官方账单接口查询。"
+    password: true
+  - name: DEEPSEEK_API_KEY
+    description: "可选：DeepSeek 官方 API 余额面板。令牌由 Hermes 保管，仅用于向 DeepSeek 官方余额接口查询。"
+    password: true
+requires_auth:
+  - openai-codex
+capabilities: []
+tags: [desktop, activity, usage, tokens, balances]

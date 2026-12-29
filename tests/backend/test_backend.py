@@ -6,9 +6,10 @@ import sqlite3
 import sys
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[2]
-DASH = ROOT / "源文件" / "后端" / "dashboard"
+DASH = ROOT / "dashboard"
 
 
 def load(name, path):
@@ -40,11 +41,42 @@ def make_home(tmp):
     return home
 
 
+class FakeSecrets:
+    def __init__(self, values=None):
+        self.values = dict(values or {})
+
+    def get(self, name):
+        return self.values.get(name)
+
+
+class FakeModels:
+    def __init__(self, snap=None):
+        self.snap = snap
+        self.calls = []
+
+    def account_usage(self, provider):
+        self.calls.append(provider)
+        return self.snap
+
+
+class FakeDashboard:
+    """模拟 Hermes 交给 DashboardBackend.build_router 的 DashboardServices。"""
+
+    def __init__(self, secrets=None, models=None):
+        self.services = SimpleNamespace(secrets=FakeSecrets(secrets), models=models or FakeModels())
+
+
 def main():
     api = load("h00_plugin_api_test", DASH / "plugin_api.py")
-    paths = {getattr(r, "path", "") for r in api.router.routes}
-    for want in ("/models", "/credits", "/usage", "/daily", "/balances", "/oneshot"):
+    assert hasattr(api, "dashboard_backend") and not hasattr(api, "router"), "应只导出 dashboard_backend"
+    fake_dash = FakeDashboard()
+    router = api.dashboard_backend.build_router(fake_dash)
+    paths = {getattr(r, "path", "") for r in router.routes}
+    for want in ("/usage", "/daily", "/balances"):
         assert want in paths, f"missing route {want}: {sorted(paths)}"
+    assert "/oneshot" not in paths and "/models" not in paths and "/credits" not in paths, sorted(paths)
+    print("PASS routes: 仅导出 dashboard_backend，提供 /usage /daily /balances（不直连模型）")
+
     with tempfile.TemporaryDirectory(prefix="h00-test-") as tmp:
         home = make_home(tmp)
         api._hermes_home = lambda: home
@@ -61,43 +93,76 @@ def main():
         assert d["model_providers"] == [{"model": "deepseek-v4.1-flash", "provider": "custom", "total": 1500}], d["model_providers"]
         print("PASS fetch_daily: agent.log 14 天统计按行解析并汇总")
 
-        # /usage 与 /daily 路由走各自函数并可直接返回 JSON
+        # /usage、/daily、/balances 路由通过 TestClient 实测（无密钥、无网络）
         try:
             from fastapi import FastAPI
             from fastapi.testclient import TestClient
-            app = FastAPI(); app.include_router(api.router)
+            app = FastAPI(); app.include_router(router)
             c = TestClient(app)
             j = c.get("/usage?refresh=1").json()
             # fetched_at 精确到秒，两次取数跨秒时会不同；比较除时间戳外的全部内容
             assert {**j, "fetched_at": ""} == {**u, "fetched_at": ""}, (j, u)
             j = c.get("/daily?refresh=1").json()
             assert {**j, "fetched_at": ""} == {**d, "fetched_at": ""}, (j, d)
-            print("PASS 路由 /usage /daily 通过 TestClient 实测")
+            b = c.get("/balances?refresh=1").json()
+            assert b["ok"] is True and all(b[k]["ok"] is False for k in ("workbuddy", "deepseek", "codex")), b
+            print("PASS 路由 /usage /daily /balances 通过 TestClient 实测")
         except ImportError as exc:
             print("SKIP TestClient:", exc)
 
         bal = load("h00_balances_test", DASH / "balances.py")
-        old_env = {k: os.environ.get(k) for k in ("H00_HERMES_HOME", "WORKBUDDY_API_KEY", "DEEPSEEK_API_KEY")}
-        try:
-            os.environ["H00_HERMES_HOME"] = str(home)
-            os.environ.pop("WORKBUDDY_API_KEY", None); os.environ.pop("DEEPSEEK_API_KEY", None)
-            bal._codex = lambda: {"ok": False, "error": "未配置 Codex 登录"}
-            out = bal.fetch_balances(force=True)
-            assert out["ok"] is True, out
-            wb, ds, cx = out["workbuddy"], out["deepseek"], out["codex"]
-            assert wb["ok"] is False and "WORKBUDDY_API_KEY" in wb["error"], wb
-            assert ds["ok"] is False and "DEEPSEEK_API_KEY" in ds["error"], ds
-            assert cx["ok"] is False, cx
-            assert "workbuddy" in out and "deepseek" in out and "codex" in out
-            # 环境变量指向 profiles/<name> 时仍应回根目录读取 .env
-            assert bal._hermes_home() == home
-            os.environ["H00_HERMES_HOME"] = str(home / "profiles" / "someone")
-            assert bal._hermes_home() == home
-            print("PASS balances: 未配置凭据时明确返回 ok=false 与变量名，不泄露任何密钥")
-        finally:
-            for k, v in old_env.items():
-                if v is None: os.environ.pop(k, None)
-                else: os.environ[k] = v
+        # 1) 未配置任何凭据：明确返回 ok=false 与变量名，不泄露任何密钥
+        out = bal.fetch_balances(secrets=lambda _n: None, account_usage=None)
+        assert out["ok"] is True, out
+        wb, ds, cx = out["workbuddy"], out["deepseek"], out["codex"]
+        assert wb["ok"] is False and "WORKBUDDY_API_KEY" in wb["error"], wb
+        assert ds["ok"] is False and "DEEPSEEK_API_KEY" in ds["error"], ds
+        assert cx["ok"] is False, cx
+        print("PASS balances: 未配置凭据时明确返回 ok=false 与变量名，不泄露任何密钥")
+
+        # 2) 凭据由调用方（Hermes Services）注入；离线桩验证三家解析与 Codex 窗口转换
+        seen = {}
+
+        def fake_post(url, token, uid, body, *, ua):
+            seen["wb"] = (url, token, uid, ua)
+            return {"code": 0, "data": {"TotalCredits": "88.5", "SubscriptionPackageName": "Pro",
+                    "CreditGroups": [{"Kind": "free", "Name": "Free", "CycleTotalCapacity": "100",
+                                      "CycleRemainCapacity": "88.5", "CycleUsedCapacity": "11.5"}]}}
+
+        def fake_get(url, token):
+            seen["ds"] = (url, token)
+            return {"is_available": True, "balance_infos": [{"currency": "CNY", "total_balance": "12.34",
+                    "granted_balance": "0", "topped_up_balance": "12.34"}]}
+
+        bal._post_json = fake_post
+        bal._get_json = fake_get
+        snap = SimpleNamespace(plan="Plus", details=("ok",), windows=(
+            SimpleNamespace(label="Weekly", used_percent=25.0, reset_at=1790000000),
+            SimpleNamespace(label="Session", used_percent=None, reset_at=None),
+        ))
+        models = FakeModels(snap)
+        secrets = {"WORKBUDDY_API_KEY": "wb-secret-value", "DEEPSEEK_API_KEY": "ds-secret-value"}
+        out = bal.fetch_balances(force=True, secrets=lambda n: secrets.get(n),
+                                 account_usage=lambda provider: models.account_usage(provider))
+        assert models.calls == ["openai-codex"], models.calls
+        assert out["workbuddy"]["ok"] and out["workbuddy"]["remain"] == 88.5 and out["workbuddy"]["plan"] == "Pro", out
+        assert out["deepseek"]["ok"] and out["deepseek"]["total"] == 12.34, out
+        assert out["codex"]["ok"] and out["codex"]["plan"] == "Plus" and out["codex"]["windows"][0]["label"] == "Weekly", out
+        assert out["codex"]["windows"][0]["reset_at"].startswith("2026-"), out["codex"]["windows"][0]
+        assert out["codex"]["windows"][1]["used_percent"] is None, out["codex"]["windows"][1]
+        assert seen["wb"][1] == "wb-secret-value" and seen["ds"][1] == "ds-secret-value"
+        assert "wb-secret-value" not in str(out) and "ds-secret-value" not in str(out)
+        print("PASS balances: 凭据仅由 Hermes Services 注入，三家解析正确、Codex 走公开 account_usage")
+
+        # 3) Codex 未登录 / 接口异常：优雅降级，不抛到路由外
+        out2 = bal.fetch_balances(secrets=lambda _n: None, account_usage=lambda _p: None)
+        assert out2["codex"]["ok"] is False and "Codex" in out2["codex"]["error"], out2["codex"]
+
+        def boom(_p):
+            raise RuntimeError("not signed in")
+        out3 = bal.fetch_balances(secrets=lambda _n: None, account_usage=boom)
+        assert out3["codex"]["ok"] is False and "not signed in" in out3["codex"]["error"], out3["codex"]
+        print("PASS balances: Codex 未登录/异常时优雅降级")
     print("ALL BACKEND TESTS PASSED")
 
 

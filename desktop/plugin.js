@@ -6,7 +6,7 @@
  *   下半部：Token 用量、三份额度、14 天柱状图与 WorkBuddy 用量
  *
  * 数据源：本插件自己的只读后端 /balances /daily /usage；活动摘要按当前会话从历史重新整理。
- * 凭据只由后端从 Hermes .env 读取，不进前端、不进仓库。
+ * 凭据只由 Hermes 后端 Services（secrets / models.account_usage）提供，不进前端、不进仓库。
  */
 import { host, useValue, PALETTE_AREA, TITLEBAR_AREAS, STATUSBAR_AREAS } from '@hermes/plugin-sdk'
 import { jsx, jsxs } from 'react/jsx-runtime'
@@ -479,6 +479,27 @@ function loadColFrac() {
   return 0.5
 }
 
+function FlashFees({value:v}) {
+  const muted = {fontSize:'11px',opacity:.8,lineHeight:1.6}
+  const line=(a,b,key)=>jsxs('div',{style:{display:'flex',justifyContent:'space-between',gap:'6px',padding:'2px 0',overflowWrap:'anywhere'},children:[jsx('span',{children:a}),jsx('span',{style:{fontVariantNumeric:'tabular-nums',textAlign:'right'},children:b})]},key)
+  const fee=n=>n==null?'未计':('¥'+Number(n).toFixed(4))
+  const rate=r=>r.inp?(100*r.hit/r.inp).toFixed(1)+'%':'—'
+  const kind={work:'前台任务',review:'后台复盘',unknown:'未归类',summary:'压缩摘要',aux:'其他辅助'}
+  const part=(s,items)=>jsxs('details',{style:{marginTop:'5px'},children:[jsx('summary',{style:{cursor:'pointer'},children:s}),...items]},s)
+  if (!v || v.error) return jsx('div',{style:muted,children:'Flash 费用分析暂不可用，原用量照常显示。'})
+  const t=v.totals||{}
+  return jsxs('details',{style:{padding:'8px 10px',border:'1px solid #8884',borderRadius:'8px',marginTop:'8px',fontSize:'12px',lineHeight:1.5},children:[
+    jsx('summary',{style:{cursor:'pointer',fontWeight:600},children:'今日 DeepSeek Flash · 已识别估算 '+fee(t.fee)+' · 命中 '+rate(t)}),
+    line('调用 '+(t.calls||0)+' 次','压缩 '+v.compression.length+' 次','cnt'),
+    ...['work','review','unknown','summary','aux'].map(k=>line(kind[k],fee(v.by_kind[k]),k)),
+    part('各智能体',v.agents.map((x,i)=>line(x.name,fee(x.fee)+' · '+rate(x),i))),
+    part('各对话 · 编号末八位',v.sessions.map((x,i)=>line(x.agent+' · '+x.sid,fee(x.fee)+' · '+rate(x),i))),
+    part('单次费用最高的五笔',v.highest.map((x,i)=>line(x.at+' '+x.sid+' '+kind[x.kind],fee(x.fee),i))),
+    part('压缩前后相邻调用 · '+v.compression.length+' 次',v.compression.map((x,i)=>line(x.at+' '+x.sid+' '+kind[x.kind]+' · 阈值 '+(x.limit||'—'),fee(x.prev?.fee)+' → '+fee(x.next?.fee),i))),
+    jsx('div',{style:muted,children:v.day+' 北京时间。按工作日峰谷价估算，未校正节假日。仅统计本机可识别的官方 Flash 日志。完整计数且无命中字段的 '+(v.cold||0)+' 笔按零命中估算。跳过 '+v.skipped+' 条不完整记录或文件，预热及未记录的辅助费用不计入，实际金额以账单为准。复盘按回合推断，压缩相邻费用已含在各类中。'})
+  ]})
+}
+
 function Usage() {
   const f = useFetch({ plugin: BAL_PLUGIN, path: '/daily' }, 600000)
   const bal = useFetch({ plugin: BAL_PLUGIN, path: '/balances' }, 600000)
@@ -674,6 +695,7 @@ function Usage() {
 
   return shell(jsxs('div', { children: [
     jsx('div', { className: 'wx-quota', title: '剩余额度：柱长=剩余占比（GPT 周剩余 / DeepSeek 余额按 ¥100 满额 / WorkBuddy 剩余积分）', children: quots.map(meter) }),
+    jsx(FlashFees,{value:data.flash}),
     jsxs('div', { className: 'wx-tabs', style: { marginTop: '9px' }, children: [
       ['每天', 0], ['每周', 1], ['累计总量', 2]
     ].map(([lb, idx]) => jsx('span', { className: view === idx ? 'wx-tab on' : 'wx-tab', onClick: () => setView(idx), children: lb }, idx)) }),

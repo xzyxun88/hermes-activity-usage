@@ -4,7 +4,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 const here = path.dirname(fileURLToPath(import.meta.url))
 const repo = path.resolve(here, '../..')
-const src = path.join(repo, '源文件', '桌面', 'plugin.js')
+const src = path.join(repo, 'desktop', 'plugin.js')
 let s = fs.readFileSync(src, 'utf8')
 const anchor = 'const ActivityPlugin = (() => {\n'
 if (!s.includes(anchor)) throw new Error('找不到测试注入点')

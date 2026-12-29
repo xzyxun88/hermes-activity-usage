@@ -2,6 +2,18 @@
 
 > 编号说明：本项目仍属内测，自 **0.1.0** 起统一用 `0.x`。下面历史记录里的 `v1.0.0`～`v1.0.4` 是早期误用的编号，内容对应 0.1.0 之前的版本，保留作记录。
 
+## 0.1.1 — 2026-12-29
+
+- 用量页增加今日官方 Flash 估算明细，含每档案与对话、任务与复盘、压缩前后、单笔费用排行。未识别项单列，原 API 不变。
+- **Hermes Market / SDK 合规改造**：
+  - 仓库改为 Hermes 标准统一包布局：根 `plugin.yaml`、`__init__.py`（导出 `hermes_sdk.Plugin()`，移除旧 `register(ctx)`）、`desktop/plugin.js`、`dashboard/`；原 `源文件/后端`、`源文件/桌面` 取消。
+  - 只读后端改为导出 `dashboard_backend = Panel().build_router(services)`；凭据与登录态只来自 Hermes Services：DeepSeek / WorkBuddy 用 `services.secrets.get`（`plugin.yaml` 以 `optional_env` 声明，`requires_auth: [openai-codex]`），Codex 周额度改用公开 `services.models.account_usage("openai-codex")`；不再导入 `hermes_constants` / `agent.account_usage` / `agent.codex_headers`，不再读 `.env` 或 `auth.json`。
+  - 移除界面已不再使用的旧路由 `/oneshot` `/models` `/credits` 与直连模型请求代码，保留 `/usage` `/daily` `/balances`。
+  - README 改为英文优先 + 中文说明，补全外部请求与本机读取披露（Market 规则 13）；删除 `.env.example`，凭据改由 Hermes 托管。
+  - `hermes plugins manifest .` 已写入 capabilities；干净副本 `hermes plugins validate . --require-sdk` 全部通过（16 项）。
+  - 安装脚本适配统一包：`plugins/<id>/{plugin.yaml,__init__.py,dashboard,desktop}` + `desktop-plugins/<id>/plugin.js` 热重载覆盖；修复 `install.ps1` 清理 `__pycache__` 时误删 dashboard 文件的问题。
+  - 后端测试改用假 `DashboardServices`（`services.secrets` / `services.models.account_usage`）注入，离线验证三家解析、Codex 窗口转换与降级。
+
 ## 0.1.0 — 2026-12-29
 
 - **版本号重定**：项目仍属内测阶段，此前误用 1.x；自本版起统一为 `0.x`，本版内容与 v1.0.4 相同。

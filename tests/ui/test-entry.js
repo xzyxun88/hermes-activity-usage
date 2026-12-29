@@ -145,7 +145,7 @@ async function main() {
   const panes = []
   const extra = []
   let restCalls = []
-  const daily = { ok: true, today: '2026-12-28', days: { '2026-12-28': { in: 1200000, out: 500000, cache: 0, calls: 2, total: 1700000, agents: {} } }, models: { 'deepseek-v4.1-flash': 1700000 }, model_providers: [{ model: 'deepseek-v4.1-flash', provider: 'custom', total: 1700000 }], agents: [], totals: { in: 1200000, out: 500000, cache: 0, calls: 2, total: 1700000 } }
+  const daily = { ok: true, flash:{day:'2026-12-28',totals:{fee:.031,inp:100,hit:80,calls:2},agents:[],sessions:[],highest:[],by_kind:{work:.031},compression:[],skipped:0}, today: '2026-12-28', days: { '2026-12-28': { in: 1200000, out: 500000, cache: 0, calls: 2, total: 1700000, agents: {} } }, models: { 'deepseek-v4.1-flash': 1700000 }, model_providers: [{ model: 'deepseek-v4.1-flash', provider: 'custom', total: 1700000 }], agents: [], totals: { in: 1200000, out: 500000, cache: 0, calls: 2, total: 1700000 } }
   const usage = { ok: true, agents: [] }
   const balances = { ok: true, fetched_at: '2026-12-28T17:00:00+08:00', workbuddy: { ok: true, remain: 1000, used: 500, total: 1500, plan: 'Pro' }, deepseek: { ok: true, total: 35.8, currency: 'CNY', topped_up: 20, granted: 15.8, available: true }, codex: { ok: true, plan: 'Prolite', windows: [{ used_percent: 10, reset_at: '2027-01-04T01:09:16Z' }] } }
   pluginDefault.register({
@@ -169,6 +169,7 @@ async function main() {
     await new Promise((r) => setTimeout(r, 80))
   })
   const txt = document.body.textContent || ''
+  assert(txt.includes('¥0.0310') && txt.includes('80.0%'), 'Flash 费用文本或缓存比例错误')
   const ig = txt.indexOf('GPT 周剩余用量'), ids = txt.indexOf('DeepSeek 官方 API 余额'), iwb = txt.indexOf('WorkBuddy 剩余积分')
   assert(ig >= 0 && ids >= 0 && iwb >= 0, 'all three quota labels render: ' + JSON.stringify({ ig, ids, iwb, len: txt.length }))
   assert(ig < ids && ids < iwb, 'quota order GPT -> DeepSeek -> WorkBuddy')
