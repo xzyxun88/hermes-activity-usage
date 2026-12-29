@@ -8,7 +8,7 @@ const src = path.join(repo, '源文件', '桌面', 'plugin.js')
 let s = fs.readFileSync(src, 'utf8')
 const anchor = 'const ActivityPlugin = (() => {\n'
 if (!s.includes(anchor)) throw new Error('找不到测试注入点')
-s = s.replace(anchor, anchor + 'window.__TEST__ = { Detail, mergeActs, actKey, activityPlan, friendlyErr }\n')
+s = s.replace(anchor, anchor + 'window.__TEST__ = { Detail, mergeActs, actKey, activityPlan, friendlyErr, parseActs }\n')
 const exp = 'export default {\n  id: ID,\n  name: \'00活动与用量\','
 if (!s.includes(exp)) throw new Error('找不到插件导出')
 s = s.replace(exp, 'const pluginDefault = {\n  id: ID,\n  name: \'00活动与用量\',')

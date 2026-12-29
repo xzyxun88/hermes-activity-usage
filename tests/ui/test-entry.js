@@ -2,7 +2,7 @@ const React = require('react')
 const { createRoot } = require('react-dom/client')
 const { act } = React
 require('./.build/plugin-test.js')
-const { Detail, mergeActs, actKey, activityPlan, friendlyErr } = window.__TEST__
+const { Detail, mergeActs, actKey, activityPlan, friendlyErr, parseActs } = window.__TEST__
 const pluginDefault = window.__PLUGIN__
 
 function assert(ok, msg) { if (!ok) throw new Error('ASSERT FAILED: ' + msg) }
@@ -136,6 +136,9 @@ async function main() {
   assert(recovered && recovered.digest.includes('第一问') && recovered.digest.includes('第二问'), 'empty failed-placeholder cache is retried as a fresh full summary')
   const forced = activityPlan(sampleMsgs, unchanged, true)
   assert(forced && forced.digest.includes('第一问') && forced.digest.includes('第二问'), 'manual refresh re-summarizes whole conversation even without new turns')
+  const parsedSix = parseActs(JSON.stringify(Array.from({ length: 7 }, (_, i) => ({ title: '测试活动' + i, status: 'ongoing' }))))
+  eq(parsedSix.length, 6, 'parser keeps up to six activities, matching the prompt')
+  eq(parseActs('[]').length, 0, 'valid empty array parses to no activities (caller reports it)')
 
   // ① 只注册一个合并面板：00活动与用量
   const panes = []

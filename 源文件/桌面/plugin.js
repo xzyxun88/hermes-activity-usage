@@ -838,7 +838,7 @@ function parseActs(text) {
         : [],
       ts: 0
     }))
-    .slice(0, 4)
+    .slice(0, 6)
     .map((a) => ({ ...a, ts: tsFromWhen(a.progress) || Math.floor(Date.now() / 1000) }))
 }
 
@@ -1053,7 +1053,7 @@ async function activityRun(sid, plan, manual) {
   try { await job } finally { activityPending.delete(sid) }
 }
 async function askModel(sid, digest) {
-  const params = { instructions: PROMPT, input: digest, max_tokens: 2200, temperature: 0.2 }
+  const params = { instructions: PROMPT, input: digest, max_tokens: 6000, temperature: 0.2 }
   const runtimeId = host.state.focusedSessionId?.get?.()
   const stored = host.state.focusedStoredSessionId?.get?.()
   if (!runtimeId || (stored || runtimeId) !== sid) throw new Error('会话尚未就绪，稍后点「再试一次」')
